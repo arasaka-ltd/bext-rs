@@ -1,0 +1,28 @@
+[package]
+name = "bext-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Standalone CLI for Blender Extension offline validate, build, and server-generate"
+
+[[bin]]
+name = "bext"
+path = "src/main.rs"
+
+[dependencies]
+bext-core.workspace = true
+bext-fetch.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

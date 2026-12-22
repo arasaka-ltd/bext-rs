@@ -1,0 +1,6 @@
+/target/
+*.zip
+.DS_Store
+.vscode/
+.idea/
+*.swp

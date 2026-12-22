@@ -1,0 +1,23 @@
+[package]
+name = "bext-fetch"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Wheel resolver and downloader for Blender extensions (GitHub Releases and PyPI)"
+
+[dependencies]
+bext-core.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

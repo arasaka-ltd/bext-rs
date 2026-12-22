@@ -1,0 +1,360 @@
+name: "bext-rs — Blender Extension Builder & Validator"
+description: "Install prebuilt bext binary from GitHub Releases and run Blender 1:1 validate, build, server-generate, sync-wheels, or fetch-wheels without downloading Blender."
+branding:
+  icon: "package"
+  color: "orange"
+
+inputs:
+  command:
+    description: "Action to execute: setup | validate | build | server-generate | fetch-wheels | sync-wheels"
+    required: false
+    default: "setup"
+  bext-version:
+    description: "bext-rs release tag to download (`auto` matches action ref if v*, else `latest`, or an explicit tag like `v0.1.0` / `rolling`)"
+    required: false
+    default: "auto"
+  bext-repo:
+    description: "GitHub repository hosting bext-rs releases (defaults to this action's repository)"
+    required: false
+    default: ""
+  token:
+    description: "GitHub token for authenticated release downloads and wheel fetching"
+    required: false
+    default: "${{ github.token }}"
+  output-type:
+    description: "CLI output protocol: TEXT | JSON | JSON_0"
+    required: false
+    default: "TEXT"
+
+  # validate / build options
+  source-dir:
+    description: "Extension source directory (or archive path for `validate`)"
+    required: false
+    default: "."
+  output-dir:
+    description: "Output directory for built `.zip` packages"
+    required: false
+    default: "dist"
+  output-filepath:
+    description: "Explicit output `.zip` filepath for `build` (overrides output-dir when set)"
+    required: false
+    default: ""
+  split-platforms:
+    description: "Build separate `.zip` packages per declared platform (`true` / `false`)"
+    required: false
+    default: "false"
+  valid-tags:
+    description: "Optional custom valid tags file (`.json` / `.py`). Set to `none` to pass `--valid-tags=\"\"`."
+    required: false
+    default: ""
+  verbose:
+    description: "Enable verbose per-file output for `build` (`true` / `false`)"
+    required: false
+    default: "false"
+
+  # server-generate options
+  repo-dir:
+    description: "Local repository directory for `server-generate`"
+    required: false
+    default: "dist"
+  repo-config:
+    description: "Optional path to `blender_repo.toml`"
+    required: false
+    default: ""
+  html:
+    description: "Generate `index.html` alongside `index.json` (`true` / `false`)"
+    required: false
+    default: "false"
+  html-template:
+    description: "Optional HTML template path for `server-generate --html`"
+    required: false
+    default: ""
+
+  # fetch-wheels / sync-wheels options (also runs automatically before validate/build when github-repo or pypi-packages is set)
+  github-repo:
+    description: "Upstream GitHub `owner/repo` hosting prebuilt wheel release assets"
+    required: false
+    default: ""
+  github-release:
+    description: "Upstream release selector: `latest`, `prerelease`, `tag-prefix:<prefix>`, or exact tag (e.g. `ci-latest`)"
+    required: false
+    default: "latest"
+  github-fallback-release:
+    description: "Optional fallback release tag if `github-release` returns 404 (e.g. `ci-latest`)"
+    required: false
+    default: ""
+  github-dists:
+    description: "Comma-separated required wheel distribution names for GitHub releases (empty = all wheels)"
+    required: false
+    default: ""
+  pypi-packages:
+    description: "Comma-separated PyPI package specifiers (`pkg` or `pkg==version`)"
+    required: false
+    default: ""
+  pypi-index-base:
+    description: "Optional custom PyPI base URL"
+    required: false
+    default: "https://pypi.org"
+  wheels-platforms:
+    description: "Target platforms for wheel fetching: `manifest`, `all`, `current`, or comma-separated platform IDs"
+    required: false
+    default: "manifest"
+  python-version:
+    description: "Optional Python version filter for wheel tags (e.g. `3.11` or `3.13`)"
+    required: false
+    default: ""
+  wheels-dir:
+    description: "Directory where wheels are downloaded / synced"
+    required: false
+    default: "wheels"
+  clean-wheels:
+    description: "Clean matching `.whl` files in `wheels-dir` before fetching (`true` / `false`)"
+    required: false
+    default: "false"
+  sync-manifest:
+    description: "Automatically synchronize `wheels = [...]` in `blender_manifest.toml` (`true` / `false`)"
+    required: false
+    default: "true"
+
+outputs:
+  bext-bin:
+    description: "Absolute path to the installed `bext` executable"
+    value: ${{ steps.install.outputs.bext-bin }}
+  resolved-version:
+    description: "Resolved bext-rs release tag"
+    value: ${{ steps.install.outputs.resolved-version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install prebuilt bext binary
+      id: install
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BEXT_REPO_INPUT: ${{ inputs.bext-repo }}
+        ACTION_REPO: ${{ github.action_repository }}
+        ACTION_REF: ${{ github.action_ref }}
+        BEXT_VERSION_INPUT: ${{ inputs.bext-version }}
+      run: |
+        set -euo pipefail
+
+        REPO="${BEXT_REPO_INPUT:-${ACTION_REPO:-arasaka-ltd/bext-rs}}"
+
+        case "${RUNNER_OS}" in
+          Linux)   OS_NAME="linux" ;;
+          macOS)   OS_NAME="macos" ;;
+          Windows) OS_NAME="windows" ;;
+          *) echo "::error::Unsupported RUNNER_OS: ${RUNNER_OS}"; exit 1 ;;
+        esac
+
+        case "${RUNNER_ARCH}" in
+          X64)   ARCH_NAME="x64" ;;
+          ARM64) ARCH_NAME="arm64" ;;
+          *) echo "::error::Unsupported RUNNER_ARCH: ${RUNNER_ARCH}"; exit 1 ;;
+        esac
+
+        PLATFORM="${OS_NAME}-${ARCH_NAME}"
+        if [ "$OS_NAME" = "windows" ]; then
+          ARCHIVE="bext-${PLATFORM}.zip"
+          BIN_NAME="bext.exe"
+        else
+          ARCHIVE="bext-${PLATFORM}.tar.gz"
+          BIN_NAME="bext"
+        fi
+
+        TAG="$BEXT_VERSION_INPUT"
+        if [ "$TAG" = "auto" ]; then
+          if [[ "$ACTION_REF" == v* ]]; then
+            TAG="$ACTION_REF"
+          else
+            TAG="latest"
+          fi
+        fi
+
+        CURL_AUTH=()
+        if [ -n "${GH_TOKEN:-}" ]; then
+          CURL_AUTH=(-H "Authorization: Bearer ${GH_TOKEN}")
+        fi
+
+        if [ "$TAG" = "latest" ]; then
+          BASE_URL="https://github.com/${REPO}/releases/latest/download"
+        else
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+        fi
+
+        INSTALL_DIR="${RUNNER_TEMP}/bext-rs-${TAG}-${PLATFORM}"
+        mkdir -p "$INSTALL_DIR"
+
+        echo "Downloading ${ARCHIVE} from ${REPO} (${TAG})..."
+        curl -fsSL --retry 3 --retry-delay 2 "${CURL_AUTH[@]}" \
+          "${BASE_URL}/${ARCHIVE}" -o "${INSTALL_DIR}/${ARCHIVE}"
+
+        if curl -fsSL --retry 2 "${CURL_AUTH[@]}" \
+          "${BASE_URL}/SHA256SUMS.txt" -o "${INSTALL_DIR}/SHA256SUMS.txt"; then
+          EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == ("*" f) { print $1; exit }' "${INSTALL_DIR}/SHA256SUMS.txt")"
+          if [ -n "$EXPECTED" ]; then
+            if command -v sha256sum >/dev/null 2>&1; then
+              ACTUAL="$(sha256sum "${INSTALL_DIR}/${ARCHIVE}" | awk '{print $1}')"
+            else
+              ACTUAL="$(shasum -a 256 "${INSTALL_DIR}/${ARCHIVE}" | awk '{print $1}')"
+            fi
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "::error::SHA-256 mismatch for ${ARCHIVE}: expected ${EXPECTED}, got ${ACTUAL}"
+              exit 1
+            fi
+            echo "Verified SHA-256 for ${ARCHIVE}: ${ACTUAL}"
+          fi
+        fi
+
+        if [ "$OS_NAME" = "windows" ]; then
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -oq "${INSTALL_DIR}/${ARCHIVE}" -d "${INSTALL_DIR}"
+          else
+            powershell -NoProfile -Command "Expand-Archive -Force '${INSTALL_DIR}/${ARCHIVE}' '${INSTALL_DIR}'"
+          fi
+        else
+          tar -C "${INSTALL_DIR}" -xzf "${INSTALL_DIR}/${ARCHIVE}"
+          chmod +x "${INSTALL_DIR}/${BIN_NAME}"
+        fi
+
+        BIN_PATH="${INSTALL_DIR}/${BIN_NAME}"
+        if [ ! -f "$BIN_PATH" ]; then
+          echo "::error::Expected binary not found after extraction: ${BIN_PATH}"
+          exit 1
+        fi
+
+        echo "${INSTALL_DIR}" >> "$GITHUB_PATH"
+        echo "bext-bin=${BIN_PATH}" >> "$GITHUB_OUTPUT"
+        echo "resolved-version=${TAG}" >> "$GITHUB_OUTPUT"
+        "${BIN_PATH}" --version
+
+    - name: Run bext command
+      if: inputs.command != 'setup'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BEXT_BIN: ${{ steps.install.outputs.bext-bin }}
+        CMD: ${{ inputs.command }}
+        OUTPUT_TYPE: ${{ inputs.output-type }}
+        SOURCE_DIR: ${{ inputs.source-dir }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+        OUTPUT_FILEPATH: ${{ inputs.output-filepath }}
+        SPLIT_PLATFORMS: ${{ inputs.split-platforms }}
+        VALID_TAGS: ${{ inputs.valid-tags }}
+        VERBOSE: ${{ inputs.verbose }}
+        REPO_DIR: ${{ inputs.repo-dir }}
+        REPO_CONFIG: ${{ inputs.repo-config }}
+        GEN_HTML: ${{ inputs.html }}
+        HTML_TEMPLATE: ${{ inputs.html-template }}
+        GITHUB_REPO: ${{ inputs.github-repo }}
+        GITHUB_RELEASE: ${{ inputs.github-release }}
+        GITHUB_FALLBACK_RELEASE: ${{ inputs.github-fallback-release }}
+        GITHUB_DISTS: ${{ inputs.github-dists }}
+        PYPI_PACKAGES: ${{ inputs.pypi-packages }}
+        PYPI_INDEX_BASE: ${{ inputs.pypi-index-base }}
+        WHEELS_PLATFORMS: ${{ inputs.wheels-platforms }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+        WHEELS_DIR: ${{ inputs.wheels-dir }}
+        CLEAN_WHEELS: ${{ inputs.clean-wheels }}
+        SYNC_MANIFEST: ${{ inputs.sync-manifest }}
+      run: |
+        set -euo pipefail
+
+        MANIFEST_PATH="${SOURCE_DIR%/}/blender_manifest.toml"
+        if [ "$SOURCE_DIR" = "." ]; then
+          MANIFEST_PATH="blender_manifest.toml"
+        fi
+
+        run_fetch_wheels() {
+          ARGS=(fetch-wheels --platforms "$WHEELS_PLATFORMS" --out-dir "$WHEELS_DIR" --manifest "$MANIFEST_PATH" --output-type "$OUTPUT_TYPE")
+          if [ -n "$GITHUB_REPO" ]; then
+            ARGS+=(--github-repo "$GITHUB_REPO" --release "$GITHUB_RELEASE")
+            if [ -n "$GITHUB_FALLBACK_RELEASE" ]; then
+              ARGS+=(--fallback-release "$GITHUB_FALLBACK_RELEASE")
+            fi
+            if [ -n "$GITHUB_DISTS" ]; then
+              ARGS+=(--dist "$GITHUB_DISTS")
+            fi
+          fi
+          if [ -n "$PYPI_PACKAGES" ]; then
+            ARGS+=(--pypi "$PYPI_PACKAGES" --pypi-index-base "$PYPI_INDEX_BASE")
+          fi
+          if [ -n "$PYTHON_VERSION" ]; then
+            ARGS+=(--python-version "$PYTHON_VERSION")
+          fi
+          if [ "$CLEAN_WHEELS" = "true" ]; then
+            ARGS+=(--clean)
+          fi
+          if [ "$SYNC_MANIFEST" = "true" ]; then
+            ARGS+=(--sync-manifest)
+          fi
+          "$BEXT_BIN" "${ARGS[@]}"
+        }
+
+        append_valid_tags_arg() {
+          if [ "$VALID_TAGS" = "none" ]; then
+            CMD_ARGS+=(--valid-tags="")
+          elif [ -n "$VALID_TAGS" ]; then
+            CMD_ARGS+=(--valid-tags="$VALID_TAGS")
+          fi
+        }
+
+        case "$CMD" in
+          fetch-wheels)
+            run_fetch_wheels
+            ;;
+
+          sync-wheels)
+            "$BEXT_BIN" sync-wheels --manifest "$MANIFEST_PATH" --wheels-dir "$WHEELS_DIR" --output-type "$OUTPUT_TYPE"
+            ;;
+
+          validate)
+            if [ -n "$GITHUB_REPO" ] || [ -n "$PYPI_PACKAGES" ]; then
+              run_fetch_wheels
+            fi
+            CMD_ARGS=(validate "$SOURCE_DIR" --output-type "$OUTPUT_TYPE")
+            append_valid_tags_arg
+            "$BEXT_BIN" "${CMD_ARGS[@]}"
+            ;;
+
+          build)
+            if [ -n "$GITHUB_REPO" ] || [ -n "$PYPI_PACKAGES" ]; then
+              run_fetch_wheels
+            fi
+            CMD_ARGS=(build --source-dir "$SOURCE_DIR" --output-type "$OUTPUT_TYPE")
+            if [ -n "$OUTPUT_FILEPATH" ]; then
+              CMD_ARGS+=(--output-filepath "$OUTPUT_FILEPATH")
+            else
+              mkdir -p "$OUTPUT_DIR"
+              CMD_ARGS+=(--output-dir "$OUTPUT_DIR")
+            fi
+            if [ "$SPLIT_PLATFORMS" = "true" ]; then
+              CMD_ARGS+=(--split-platforms)
+            fi
+            if [ "$VERBOSE" = "true" ]; then
+              CMD_ARGS+=(--verbose)
+            fi
+            append_valid_tags_arg
+            "$BEXT_BIN" "${CMD_ARGS[@]}"
+            ;;
+
+          server-generate)
+            CMD_ARGS=(server-generate --repo-dir "$REPO_DIR" --output-type "$OUTPUT_TYPE")
+            if [ -n "$REPO_CONFIG" ]; then
+              CMD_ARGS+=(--repo-config "$REPO_CONFIG")
+            fi
+            if [ "$GEN_HTML" = "true" ]; then
+              CMD_ARGS+=(--html)
+            fi
+            if [ -n "$HTML_TEMPLATE" ]; then
+              CMD_ARGS+=(--html-template "$HTML_TEMPLATE")
+            fi
+            "$BEXT_BIN" "${CMD_ARGS[@]}"
+            ;;
+
+          *)
+            echo "::error::Unsupported bext command: '$CMD'. Expected one of: setup, validate, build, server-generate, fetch-wheels, sync-wheels"
+            exit 1
+            ;;
+        esac

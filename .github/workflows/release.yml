@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag name (e.g. v0.1.0 or rolling)"
+        required: true
+        default: "rolling"
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            bin: bext
+          - platform: linux-arm64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            bin: bext
+          - platform: macos-x64
+            os: macos-14
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            bin: bext
+          - platform: macos-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: bext
+          - platform: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: bext.exe
+          - platform: windows-arm64
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+            archive: zip
+            bin: bext.exe
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build release binary
+        env:
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+        run: cargo build --release --locked --target ${{ matrix.target }} -p bext-cli
+
+      - name: Package archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="dist/stage-${{ matrix.platform }}"
+          mkdir -p "$STAGE" dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "$STAGE/${{ matrix.bin }}"
+          cp README.md "$STAGE/README.md"
+          if [ "${{ matrix.archive }}" = "tar.gz" ]; then
+            chmod +x "$STAGE/${{ matrix.bin }}"
+            tar -C "$STAGE" -czf "dist/bext-${{ matrix.platform }}.tar.gz" "${{ matrix.bin }}" README.md
+          else
+            (cd "$STAGE" && 7z a -tzip "../bext-${{ matrix.platform }}.zip" "${{ matrix.bin }}" README.md >/dev/null)
+          fi
+          rm -rf "$STAGE"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bext-${{ matrix.platform }}
+          path: dist/bext-${{ matrix.platform }}.*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum bext-*.tar.gz bext-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag_name }}"
+            PRE="${{ inputs.prerelease }}"
+          else
+            TAG="${{ github.ref_name }}"
+            if [[ "$TAG" == *-* ]]; then
+              PRE="true"
+            else
+              PRE="false"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: bext-rs ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            release-assets/bext-*.tar.gz
+            release-assets/bext-*.zip
+            release-assets/SHA256SUMS.txt
