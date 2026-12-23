@@ -46,7 +46,7 @@ Reference `bext-rs` directly in any Blender extension repository — no Blender 
 
 ```yaml
 # 1) Fetch wheels + sync manifest + split-platform build in one step
-- uses: arasaka-ltd/bext-rs@v0.1.0
+- uses: arasaka-ltd/bext-rs@v0
   with:
     command: build
     source-dir: .
@@ -61,7 +61,7 @@ Reference `bext-rs` directly in any Blender extension repository — no Blender 
     token: ${{ github.token }}
 
 # 2) Or just install `bext` onto PATH for custom scripts (`build.py` / `publish_cdn.py`)
-- uses: arasaka-ltd/bext-rs@v0.1.0
+- uses: arasaka-ltd/bext-rs@v0
   with:
     command: setup
 ```

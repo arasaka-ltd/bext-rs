@@ -165,7 +165,7 @@ runs:
 
         TAG="$BEXT_VERSION_INPUT"
         if [ "$TAG" = "auto" ]; then
-          if [[ "$ACTION_REF" == v* ]]; then
+          if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             TAG="$ACTION_REF"
           else
             TAG="latest"
@@ -192,13 +192,16 @@ runs:
 
         if curl -fsSL --retry 2 "${CURL_AUTH[@]}" \
           "${BASE_URL}/SHA256SUMS.txt" -o "${INSTALL_DIR}/SHA256SUMS.txt"; then
-          EXPECTED="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == ("*" f) { print $1; exit }' "${INSTALL_DIR}/SHA256SUMS.txt")"
+          EXPECTED="$(awk -v f="${ARCHIVE}" '{ gsub(/\r$/, "", $0); sub(/^\\/, "", $1); if ($2 == f || $2 == ("*" f)) { print tolower($1); exit } }' "${INSTALL_DIR}/SHA256SUMS.txt")"
           if [ -n "$EXPECTED" ]; then
             if command -v sha256sum >/dev/null 2>&1; then
-              ACTUAL="$(sha256sum "${INSTALL_DIR}/${ARCHIVE}" | awk '{print $1}')"
+              # Run from INSTALL_DIR with bare filename so GNU sha256sum on Windows never sees `\`
+              # (otherwise GNU coreutils prepends a `\` escape marker before the digest).
+              ACTUAL="$(cd "${INSTALL_DIR}" && sha256sum "${ARCHIVE}" | awk '{ sub(/^\\/, "", $1); print tolower($1) }')"
             else
-              ACTUAL="$(shasum -a 256 "${INSTALL_DIR}/${ARCHIVE}" | awk '{print $1}')"
+              ACTUAL="$(cd "${INSTALL_DIR}" && shasum -a 256 "${ARCHIVE}" | awk '{ print tolower($1) }')"
             fi
+            ACTUAL="${ACTUAL%$'\r'}"
             if [ "$ACTUAL" != "$EXPECTED" ]; then
               echo "::error::SHA-256 mismatch for ${ARCHIVE}: expected ${EXPECTED}, got ${ACTUAL}"
               exit 1
@@ -209,7 +212,7 @@ runs:
 
         if [ "$OS_NAME" = "windows" ]; then
           if command -v unzip >/dev/null 2>&1; then
-            unzip -oq "${INSTALL_DIR}/${ARCHIVE}" -d "${INSTALL_DIR}"
+            (cd "${INSTALL_DIR}" && unzip -oq "${ARCHIVE}" -d ".")
           else
             powershell -NoProfile -Command "Expand-Archive -Force '${INSTALL_DIR}/${ARCHIVE}' '${INSTALL_DIR}'"
           fi
@@ -224,8 +227,15 @@ runs:
           exit 1
         fi
 
-        echo "${INSTALL_DIR}" >> "$GITHUB_PATH"
-        echo "bext-bin=${BIN_PATH}" >> "$GITHUB_OUTPUT"
+        PATH_EXPORT="${INSTALL_DIR}"
+        BIN_EXPORT="${BIN_PATH}"
+        if [ "$OS_NAME" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
+          PATH_EXPORT="$(cygpath -w "${INSTALL_DIR}")"
+          BIN_EXPORT="$(cygpath -w "${BIN_PATH}")"
+        fi
+
+        echo "${PATH_EXPORT}" >> "$GITHUB_PATH"
+        echo "bext-bin=${BIN_EXPORT}" >> "$GITHUB_OUTPUT"
         echo "resolved-version=${TAG}" >> "$GITHUB_OUTPUT"
         "${BIN_PATH}" --version
 
